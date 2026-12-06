@@ -117,6 +117,16 @@ public:
         return s_ActiveSession;
     }
 
+    int getNegotiatedBitrateKbps() const
+    {
+        return m_StreamConfig.bitrate;
+    }
+
+    bool isAdaptiveBitrateEnabled() const
+    {
+        return m_Preferences->adaptiveBitrate;
+    }
+
     Overlay::OverlayManager& getOverlayManager()
     {
         return m_OverlayManager;

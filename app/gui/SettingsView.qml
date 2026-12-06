@@ -726,6 +726,23 @@ Flickable {
                     }
                 }
 
+                CheckBox {
+                    id: adaptiveBitrateCheck
+                    width: parent.width
+                    hoverEnabled: true
+                    text: qsTr("Lower the bitrate automatically when the network struggles")
+                    font.pointSize: 12
+                    checked: StreamingPreferences.adaptiveBitrate
+                    onCheckedChanged: {
+                        StreamingPreferences.adaptiveBitrate = checked
+                    }
+
+                    ToolTip.delay: 1000
+                    ToolTip.timeout: 10000
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("On hosts that support it, the stream uses less bitrate while the connection loses packets or its latency grows, and goes back up to the bitrate above when it recovers.")
+                }
+
                 Label {
                     width: parent.width
                     id: windowModeTitle

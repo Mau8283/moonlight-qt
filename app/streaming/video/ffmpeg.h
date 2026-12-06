@@ -8,6 +8,7 @@
 
 #include "../bandwidth.h"
 #include "decoder.h"
+#include "../adaptivebitrate.h"
 #include "ffmpeg-renderers/renderer.h"
 #include "ffmpeg-renderers/pacer/pacer.h"
 #include "streaming/video/videoenhancement.h"
@@ -121,6 +122,8 @@ private:
     BandwidthTracker m_BwTracker;
     VIDEO_STATS m_ActiveWndVideoStats;
     VIDEO_STATS m_LastWndVideoStats;
+    AdaptiveBitrateController m_AdaptiveBitrate;
+    bool m_AdaptiveBitrateStarted = false;
     VIDEO_STATS m_GlobalVideoStats;
     std::set<IFFmpegRenderer::RendererType> m_FailedRenderers;
 

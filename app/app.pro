@@ -229,6 +229,7 @@ HEADERS += \
     cli/quitstream.h \
     cli/startstream.h \
     settings/streamingpreferences.h \
+    streaming/adaptivebitrate.h \
     streaming/input/cursormodepolicy.h \
     streaming/input/hostcursormath.h \
     streaming/input/input.h \

@@ -1004,6 +1004,16 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
             offset += ret;
         }
     }
+
+    if (m_AdaptiveBitrateStarted) {
+        ret = snprintf(&output[offset], length - offset, "Adaptive bitrate: %.1f of %.1f Mbps\n",
+                       m_AdaptiveBitrate.currentKbps() / 1000.0, m_AdaptiveBitrate.maxKbps() / 1000.0);
+        if (ret < 0 || ret >= length - offset) {
+            SDL_assert(false);
+            return;
+        }
+        offset += ret;
+    }
 }
 
 void FFmpegVideoDecoder::logVideoStats(VIDEO_STATS& stats, const char* title)
@@ -2275,6 +2285,35 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                                 Session::get()->getOverlayManager().getOverlayText(Overlay::OverlayDebug),
                                 Session::get()->getOverlayManager().getOverlayMaxTextLength());
             Session::get()->getOverlayManager().setOverlayTextUpdated(Overlay::OverlayDebug);
+        }
+
+        // Adaptive bitrate: lower the host's bitrate when this window shows congestion, and
+        // climb back while the network stays clean (only on hosts that support it)
+        Session* session = Session::get();
+        if (session != nullptr && session->isAdaptiveBitrateEnabled() &&
+                (LiGetHostFeatureFlags() & LI_FF_ADAPTIVE_BITRATE)) {
+            if (!m_AdaptiveBitrateStarted) {
+                // A decoder created mid-session starts from the negotiated bitrate, so tell the
+                // host too in case an earlier decoder had lowered it
+                m_AdaptiveBitrate.reset(session->getNegotiatedBitrateKbps());
+                m_AdaptiveBitrateStarted = true;
+                LiSendBitrateRequest((uint32_t)m_AdaptiveBitrate.maxKbps());
+            }
+
+            uint32_t rtt = 0, rttVariance = 0;
+            if (!LiGetEstimatedRttInfo(&rtt, &rttVariance)) {
+                rtt = 0;
+            }
+            int nextKbps = m_AdaptiveBitrate.onWindow(m_ActiveWndVideoStats.totalFrames,
+                                                      m_ActiveWndVideoStats.networkDroppedFrames,
+                                                      rtt);
+            if (nextKbps > 0) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "Adaptive bitrate: asking the host for %d kbps (%u of %u frames lost, RTT %u ms)",
+                            nextKbps, m_ActiveWndVideoStats.networkDroppedFrames,
+                            m_ActiveWndVideoStats.totalFrames, rtt);
+                LiSendBitrateRequest((uint32_t)nextKbps);
+            }
         }
 
         // Accumulate these values into the global stats

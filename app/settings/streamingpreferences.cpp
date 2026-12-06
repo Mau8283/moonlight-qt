@@ -33,6 +33,7 @@
 #define SER_QUITAPPAFTER "quitAppAfter"
 #define SER_ABSMOUSEMODE "mouseacceleration"
 #define SER_AUTOMOUSEMODE "automaticmousemode"
+#define SER_ADAPTIVEBITRATE "adaptivebitrate"
 #define SER_ABSTOUCHMODE "abstouchmode"
 #define SER_STARTWINDOWED "startwindowed"
 #define SER_FRAMEPACING "framepacing"
@@ -141,6 +142,7 @@ void StreamingPreferences::reload()
     absoluteMouseMode = settings.value(SER_ABSMOUSEMODE, false).toBool();
     // New key: existing profiles get the default (on) and keep their absoluteMouseMode as the fallback.
     automaticMouseMode = settings.value(SER_AUTOMOUSEMODE, true).toBool();
+    adaptiveBitrate = settings.value(SER_ADAPTIVEBITRATE, true).toBool();
     absoluteTouchMode = settings.value(SER_ABSTOUCHMODE, true).toBool();
     framePacing = settings.value(SER_FRAMEPACING, false).toBool();
     videoEnhancing = settings.value(SER_VIDEOENHANCING, false).toBool();
@@ -350,6 +352,7 @@ void StreamingPreferences::save()
     settings.setValue(SER_QUITAPPAFTER, quitAppAfter);
     settings.setValue(SER_ABSMOUSEMODE, absoluteMouseMode);
     settings.setValue(SER_AUTOMOUSEMODE, automaticMouseMode);
+    settings.setValue(SER_ADAPTIVEBITRATE, adaptiveBitrate);
     settings.setValue(SER_ABSTOUCHMODE, absoluteTouchMode);
     settings.setValue(SER_FRAMEPACING, framePacing);
     settings.setValue(SER_VIDEOENHANCING, videoEnhancing);
