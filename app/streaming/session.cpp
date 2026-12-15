@@ -1357,18 +1357,25 @@ private:
                 !m_Session->m_UnexpectedTermination &&
                 m_Session->m_Preferences->quitAppAfter;
 
-        // Notify the UI
+        // Notify the UI before the potentially slow host-app quit path so the user
+        // can see progress. Normal stream-exit UI notification is deferred until
+        // cleanup is complete, because it re-enables SDL gamepad navigation.
         if (shouldQuit) {
             emit m_Session->quitStarting();
-        }
-        else {
-            emit m_Session->sessionFinished(m_Session->m_PortTestResults);
         }
 
         // The video decoder must already be destroyed, since it could
         // try to interact with APIs that can only be called between
         // LiStartConnection() and LiStopConnection().
         SDL_assert(m_Session->m_VideoDecoder == nullptr);
+
+        // Tear down MicAudioSender before stopping the connection — the sender
+        // calls LiSendMicAudioFrame() which requires an active mc-c session.
+        if (m_Session->m_MicAudioSender) {
+            SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION, "Tearing down MicAudioSender");
+            m_Session->m_MicAudioSender->stop();
+            m_Session->m_MicAudioSender.reset();
+        }
 
         // Finish cleanup of the connection state
         LiStopConnection();
@@ -1387,6 +1394,10 @@ private:
             } catch (const QtNetworkReplyException&) {
             }
 
+            // Session is finished now
+            emit m_Session->sessionFinished(m_Session->m_PortTestResults);
+        }
+        else {
             // Session is finished now
             emit m_Session->sessionFinished(m_Session->m_PortTestResults);
         }
@@ -1844,6 +1855,19 @@ bool Session::startConnectionAsync()
         // We already displayed an error dialog in the stage failure
         // listener.
         return false;
+    }
+
+    // Start mic passthrough if the user has enabled the toggle AND the host
+    // advertised SS_FF_MIC_INPUT support. Short-circuit on toggle off so we
+    // never allocate capture/encode resources for users who haven't opted in.
+    if (shouldStartMicSender(m_Preferences, LiGetHostFeatureFlags())) {
+        SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION, "Starting MicAudioSender");
+        m_MicAudioSender = std::make_unique<MicAudioSender>();
+        if (!m_MicAudioSender->start(m_Preferences->micCaptureDevice.toStdString())) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "MicAudioSender::start() failed — mic passthrough disabled for this session");
+            m_MicAudioSender.reset();
+        }
     }
 
     emit connectionStarted();
@@ -2526,4 +2550,10 @@ DispatchDeferredCleanup:
     // When it is complete, it will release our s_ActiveSessionSemaphore
     // reference.
     QThreadPool::globalInstance()->start(new DeferredSessionCleanupTask(this));
+}
+
+// C4 — gate helper extracted from startConnectionAsync() for testability.
+bool Session::shouldStartMicSender(const StreamingPreferences* prefs, uint32_t hostFlags)
+{
+    return prefs->streamMicToHost && ((hostFlags & SS_FF_MIC_INPUT) != 0);
 }
