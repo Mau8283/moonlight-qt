@@ -89,6 +89,16 @@ bool containsCaseInsensitive(const std::string& haystack, const char* needle)
         }) != haystack.end();
 }
 
+bool isLikelyBluetoothHandsFreeDevice(const std::string& name)
+{
+    // Match explicit Bluetooth HFP/HSP markers instead of bare "headset",
+    // which false-positives on USB/2.4 GHz gaming headsets.
+    return containsCaseInsensitive(name, "hands-free") ||
+           containsCaseInsensitive(name, "manos libres") ||
+           containsCaseInsensitive(name, "ag audio") ||
+           containsCaseInsensitive(name, "bluetooth");
+}
+
 void logCaptureDevices()
 {
 #if SDL_VERSION_ATLEAST(2, 24, 0)
@@ -284,12 +294,11 @@ bool MicAudioSender::start(const std::string& captureDeviceName)
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "MicAudioSender: requested capture device: %s",
                     effectiveCaptureDeviceName.c_str());
-        if (containsCaseInsensitive(effectiveCaptureDeviceName, "hands-free") ||
-                containsCaseInsensitive(effectiveCaptureDeviceName, "headset")) {
+        if (isLikelyBluetoothHandsFreeDevice(effectiveCaptureDeviceName)) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "MicAudioSender: selected capture device appears to be a Bluetooth "
-                        "hands-free/headset endpoint; opening it can force local headset "
-                        "playback into low-quality call mode");
+                        "hands-free endpoint; opening it can force local headset playback "
+                        "into low-quality call mode");
         }
     }
     else {
@@ -475,8 +484,11 @@ void MicAudioSender::runWorker()
     // delivers more bytes than requested, corrupting heap-adjacent objects.
     std::unique_ptr<uint8_t[]> pcmBuf(new uint8_t[kBufBytes]);
     std::unique_ptr<uint8_t[]> scratchBuf(new uint8_t[kScratchBytes]);
+    size_t scratchOffset = 0;
+    size_t scratchAvail = 0;
     unsigned char opusBuf[kMaxOpusBytes];
     uint16_t seqNumber = 0;
+    uint32_t consecutiveSendFailures = 0;
 
     while (!m_Stopping.load(std::memory_order_relaxed)) {
         // --- Accumulate a full 20 ms frame across as many SDL_DequeueAudio
@@ -488,13 +500,21 @@ void MicAudioSender::runWorker()
         // to fill a 1920-byte frame. We loop until full.
         //
         // CRITICAL: the `got` return value is clamped to `to_read` before
-        // accumulation. sdl2-compat has been observed delivering MORE bytes
-        // than requested; without this clamp the write pointer advances past
-        // the buffer boundary, causing heap corruption (or stack overrun when
-        // the buffer is stack-allocated).
+        // copying into pcmBuf; any extra over-delivered bytes are retained in
+        // scratchBuf for the next frame instead of being dropped or overflowing.
         size_t bytes_filled = 0;
         while (bytes_filled < kFrameBytes &&
                !m_Stopping.load(std::memory_order_relaxed)) {
+            if (scratchAvail > 0) {
+                size_t to_copy = std::min(scratchAvail, kFrameBytes - bytes_filled);
+                std::memcpy(pcmBuf.get() + bytes_filled,
+                            scratchBuf.get() + scratchOffset,
+                            to_copy);
+                bytes_filled += to_copy;
+                scratchOffset += to_copy;
+                scratchAvail -= to_copy;
+                continue;
+            }
             if (SDL_GetQueuedAudioSize(m_CaptureDevice) == 0) {
                 SDL_Delay(2);
                 continue;
@@ -506,15 +526,30 @@ void MicAudioSender::runWorker()
                 m_CaptureDevice,
                 scratchBuf.get(),
                 to_read);
-            if (got > to_read) {
+            if (got == 0) {
+                SDL_Delay(2);
+                continue;
+            }
+            if (got > kScratchBytes) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "MicAudioSender: SDL_DequeueAudio exceeded scratch buffer: "
+                            "got=%u max=%u (clamped)",
+                            (unsigned)got, (unsigned)kScratchBytes);
+                got = static_cast<Uint32>(kScratchBytes);
+            }
+            else if (got > to_read) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "MicAudioSender: SDL_DequeueAudio over-delivery: "
-                            "got=%u to_read=%u (clamped)",
+                            "got=%u to_read=%u (buffered remainder)",
                             (unsigned)got, (unsigned)to_read);
             }
             Uint32 copy_size = std::min(got, to_read);
             std::memcpy(pcmBuf.get() + bytes_filled, scratchBuf.get(), copy_size);
             bytes_filled += copy_size;
+            if (got > copy_size) {
+                scratchOffset = copy_size;
+                scratchAvail = got - copy_size;
+            }
         }
 
         if (m_Stopping.load(std::memory_order_relaxed)) {
@@ -588,7 +623,7 @@ void MicAudioSender::runWorker()
             opusBuf,
             static_cast<opus_int32>(sizeof(opusBuf)));
 
-        if (encodedLen < 0) {
+        if (encodedLen <= 0) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "MicAudioSender: opus_encode failed: %d", (int)encodedLen);
             continue;
@@ -596,16 +631,21 @@ void MicAudioSender::runWorker()
 
         // Send the encoded frame. LiSendMicAudioFrame() returns 0 on success
         // and a negative value on error (e.g. no active session, host doesn't
-        // support mic). Log the first failure at warn level; subsequent frames
-        // will keep looping until stop() is called.
+        // support mic). Rate-limit warnings so disconnect doesn't flood logs.
         int sendResult = LiSendMicAudioFrame(
             opusBuf,
             static_cast<int>(encodedLen),
             seqNumber);
         if (sendResult < 0) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "MicAudioSender: LiSendMicAudioFrame returned %d (seq %u)",
-                        sendResult, (unsigned)seqNumber);
+            ++consecutiveSendFailures;
+            if (consecutiveSendFailures == 1 || (consecutiveSendFailures % 250) == 0) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "MicAudioSender: LiSendMicAudioFrame returned %d (seq %u, failures=%u)",
+                            sendResult, (unsigned)seqNumber, (unsigned)consecutiveSendFailures);
+            }
+        }
+        else {
+            consecutiveSendFailures = 0;
         }
 
         ++seqNumber;
